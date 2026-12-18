@@ -260,6 +260,7 @@ class FirebirdBatchCreateCommandExecutorTest {
         new FirebirdBatchCreateCommandExecutor(packet, connectionSession).execute();
         FirebirdBatchStatement actual = FirebirdBatchRegistry.getInstance().getBatchStatement(CONNECTION_ID, STATEMENT_ID);
         assertThat(actual.getColumnDescriptors().get(0).getType(), is(FirebirdBinaryColumnType.BLOB));
+        assertThat(actual.getAlignedMessageLength(), is(12));
     }
     
     private void mockBlobBatch(final ByteBuf batchParamsBuffer) {
@@ -278,10 +279,18 @@ class FirebirdBatchCreateCommandExecutorTest {
     
     @ParameterizedTest(name = "{0}")
     @ValueSource(ints = {BatchItems.BLOB_ID_ENGINE, BatchItems.BLOB_ID_USER, BatchItems.BLOB_STREAM})
+    void assertExecuteWithBatchBlobPolicy(final int policy) {
+        mockBlobBatch(createBatchParametersBuffer(TAG_BLOB_POLICY, policy));
+        new FirebirdBatchCreateCommandExecutor(packet, connectionSession).execute();
+        assertNotNull(FirebirdBatchRegistry.getInstance().getBatchStatement(CONNECTION_ID, STATEMENT_ID).getBlobs());
+    }
+    
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(ints = {-1, 4, Integer.MAX_VALUE})
     void assertExecuteWithUnsupportedBlobPolicy(final int policy) {
         mockBlobBatch(createBatchParametersBuffer(TAG_BLOB_POLICY, policy));
         DatabaseProtocolException actual = assertThrows(DatabaseProtocolException.class, () -> new FirebirdBatchCreateCommandExecutor(packet, connectionSession).execute());
-        assertThat(actual.getMessage(), is("BLOB policy is not supported in Firebird batch operations"));
+        assertThat(actual.getMessage(), is("Invalid batch BLOB policy"));
         assertNull(FirebirdBatchRegistry.getInstance().getBatchStatement(CONNECTION_ID, STATEMENT_ID));
     }
     

@@ -17,7 +17,17 @@
 
 package org.apache.shardingsphere.proxy.frontend.firebird.command.query.batch;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import org.apache.shardingsphere.database.connector.core.type.DatabaseType;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.FirebirdCommandPacketType;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.FirebirdBinaryColumnType;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchBlobCommandPacket;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchColumnDescriptor;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchExecuteCommandPacket;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchRegistry;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchStatement;
+import org.apache.shardingsphere.database.protocol.firebird.payload.FirebirdPacketPayload;
 import org.apache.shardingsphere.infra.binder.context.statement.type.dml.InsertStatementContext;
 import org.apache.shardingsphere.infra.config.props.ConfigurationProperties;
 import org.apache.shardingsphere.infra.connection.kernel.KernelProcessor;
@@ -40,7 +50,9 @@ import org.apache.shardingsphere.proxy.backend.connector.ProxyDatabaseConnection
 import org.apache.shardingsphere.proxy.backend.connector.jdbc.statement.JDBCBackendStatement;
 import org.apache.shardingsphere.proxy.backend.context.ProxyContext;
 import org.apache.shardingsphere.proxy.backend.session.ConnectionSession;
+import org.apache.shardingsphere.proxy.backend.session.ServerPreparedStatementRegistry;
 import org.apache.shardingsphere.proxy.frontend.firebird.command.query.FirebirdServerPreparedStatement;
+import org.apache.shardingsphere.proxy.frontend.firebird.command.query.transaction.FirebirdTransactionIdGenerator;
 import org.apache.shardingsphere.sql.parser.statement.core.segment.dml.assignment.InsertValuesSegment;
 import org.apache.shardingsphere.sql.parser.statement.core.segment.dml.column.ColumnSegment;
 import org.apache.shardingsphere.sql.parser.statement.core.segment.dml.column.InsertColumnsSegment;
@@ -53,14 +65,21 @@ import org.apache.shardingsphere.sqltranslator.rule.SQLTranslatorRule;
 import org.apache.shardingsphere.sqltranslator.rule.builder.DefaultSQLTranslatorRuleConfigurationBuilder;
 import org.apache.shardingsphere.test.infra.framework.extension.mock.AutoMockExtension;
 import org.apache.shardingsphere.test.infra.framework.extension.mock.StaticMockSettings;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.BatchUpdateException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -115,8 +134,7 @@ class FirebirdBatchedStatementsExecutorTest {
                 .thenReturn(preparedStatement);
         ContextManager contextManager = mockContextManager();
         when(ProxyContext.getInstance().getContextManager()).thenReturn(contextManager);
-        FirebirdServerPreparedStatement firebirdPreparedStatement = new FirebirdServerPreparedStatement("INSERT INTO t (id, col) VALUES (?, ?)",
-                mockInsertStatementContext(), new HintValueContext());
+        FirebirdServerPreparedStatement firebirdPreparedStatement = createInsertStatement();
         List<List<Object>> parameterSets = Arrays.asList(Arrays.asList(1, "foo_1"), Arrays.asList(2, "foo_2"));
         FirebirdBatchCompletion actual = new FirebirdBatchedStatementsExecutor(mockConnectionSession(), firebirdPreparedStatement, parameterSets, false).executeBatch();
         assertThat(actual.getRecordsCount(), is(2));
@@ -130,6 +148,10 @@ class FirebirdBatchedStatementsExecutorTest {
         }
         inOrder.verify(preparedStatement).executeBatch();
         inOrder.verify(preparedStatement).close();
+    }
+    
+    private FirebirdServerPreparedStatement createInsertStatement() {
+        return new FirebirdServerPreparedStatement("INSERT INTO t (id, col) VALUES (?, ?)", mockInsertStatementContext(), new HintValueContext());
     }
     
     @Test
@@ -535,5 +557,82 @@ class FirebirdBatchedStatementsExecutorTest {
         connectionContext.setCurrentDatabaseName("db");
         when(result.getConnectionContext()).thenReturn(connectionContext);
         return result;
+    }
+    
+    @Nested
+    @StaticMockSettings({ProxyContext.class, FirebirdBatchRegistry.class, FirebirdTransactionIdGenerator.class})
+    class BlobInserts {
+        
+        private final FirebirdBatchStatement batch = new FirebirdBatchStatement(42, Arrays.asList(new FirebirdBatchColumnDescriptor(FirebirdBinaryColumnType.LONG, 4, 0, 0),
+                new FirebirdBatchColumnDescriptor(FirebirdBinaryColumnType.BLOB, 8, 0, 8)), 131072L);
+        
+        private PreparedStatement preparedStatement;
+        
+        private ConnectionSession session;
+        
+        private FirebirdBatchExecuteCommandPacket packet;
+        
+        @BeforeEach
+        void setUp() throws SQLException {
+            preparedStatement = mockSameRoutePreparedStatement();
+            when(preparedStatement.executeBatch()).thenReturn(new int[]{1, 1});
+            ContextManager contextManager = mockContextManager();
+            when(ProxyContext.getInstance().getContextManager()).thenReturn(contextManager);
+            session = mockConnectionSession();
+            when(session.getConnectionId()).thenReturn(10);
+            ServerPreparedStatementRegistry registry = new ServerPreparedStatementRegistry();
+            registry.addPreparedStatement(42, createInsertStatement());
+            when(session.getServerPreparedStatementRegistry()).thenReturn(registry);
+            when(FirebirdTransactionIdGenerator.getInstance().isTransactionActive(10, 1)).thenReturn(true);
+            when(FirebirdBatchRegistry.getInstance().getBatchStatement(10, 42)).thenReturn(batch);
+            packet = new FirebirdBatchExecuteCommandPacket(new FirebirdPacketPayload(Unpooled.buffer().writeInt(101).writeInt(42).writeInt(1), StandardCharsets.UTF_8));
+            batch.enableBlobStreaming();
+            batch.addParameterValues(Arrays.asList(1, 7L));
+            batch.addParameterValues(Arrays.asList(2, 8L));
+        }
+        
+        @Test
+        void assertExecuteBatchWithFiles(@TempDir final Path directory) throws IOException, SQLException {
+            byte[] expected = new byte[65539];
+            for (int i = 0; i < expected.length; i++) {
+                expected[i] = (byte) i;
+            }
+            Path file = Files.write(directory.resolve("foo_data.bin"), expected);
+            byte[] data = Files.readAllBytes(file);
+            ByteBuf first = Unpooled.buffer().writeInt(105).writeInt(42).writeInt(65552).writeLong(7).writeInt(data.length).writeInt(0).writeBytes(data, 0, 65536);
+            ByteBuf second = Unpooled.buffer().writeInt(105).writeInt(42).writeInt(20).writeBytes(data, 65536, 3).writeLong(8).writeLong(0);
+            appendStream(first);
+            appendStream(second);
+            new FirebirdBatchExecuteCommandExecutor(packet, session).execute();
+            InOrder actual = inOrder(preparedStatement);
+            actual.verify(preparedStatement).setObject(2, expected);
+            actual.verify(preparedStatement).addBatch();
+            actual.verify(preparedStatement).setObject(2, new byte[0]);
+            actual.verify(preparedStatement).addBatch();
+            actual.verify(preparedStatement).executeBatch();
+            assertThat(batch.getBlobs().getSize(), is(0L));
+        }
+        
+        private void appendStream(final ByteBuf data) {
+            new FirebirdBatchBlobCommandPacket(FirebirdCommandPacketType.BATCH_BLOB_STREAM, new FirebirdPacketPayload(data, StandardCharsets.UTF_8)).applyTo(batch);
+        }
+        
+        @Test
+        void assertExecuteBatchWithTextBlobs() throws SQLException {
+            byte[] expectedFirst = "Привет, мир!".getBytes(StandardCharsets.UTF_8);
+            byte[] expectedSecond = "日本語 🌲".getBytes(StandardCharsets.UTF_8);
+            int length = 32 + (expectedFirst.length + 3 & ~3) + (expectedSecond.length + 3 & ~3);
+            ByteBuf data = Unpooled.buffer().writeInt(105).writeInt(42).writeInt(length);
+            data.writeLong(7).writeInt(expectedFirst.length).writeInt(0).writeBytes(expectedFirst);
+            data.writeLong(8).writeInt(expectedSecond.length).writeInt(0).writeBytes(expectedSecond);
+            appendStream(data);
+            new FirebirdBatchExecuteCommandExecutor(packet, session).execute();
+            InOrder actual = inOrder(preparedStatement);
+            actual.verify(preparedStatement).setObject(2, expectedFirst);
+            actual.verify(preparedStatement).addBatch();
+            actual.verify(preparedStatement).setObject(2, expectedSecond);
+            actual.verify(preparedStatement).addBatch();
+            actual.verify(preparedStatement).executeBatch();
+        }
     }
 }

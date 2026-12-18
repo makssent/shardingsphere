@@ -17,14 +17,22 @@
 
 package org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
+import org.apache.shardingsphere.database.exception.firebird.exception.protocol.InvalidSegstrIdException;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.FirebirdCommandPacketType;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.FirebirdBinaryColumnType;
+import org.apache.shardingsphere.database.protocol.firebird.payload.FirebirdPacketPayload;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FirebirdBatchStatementTest {
@@ -53,6 +61,19 @@ class FirebirdBatchStatementTest {
         FirebirdBatchStatement batchStatement = new FirebirdBatchStatement(32, Collections.emptyList(), 1024L, false, true);
         assertTrue(batchStatement.isMultiError());
         assertFalse(batchStatement.isRecordCounts());
+    }
+    
+    @Test
+    void assertResetWithBlobStreaming() {
+        FirebirdBatchStatement statement = new FirebirdBatchStatement(100, Collections.singletonList(new FirebirdBatchColumnDescriptor(FirebirdBinaryColumnType.BLOB, 8, 0, 0)), 32L);
+        statement.enableBlobStreaming();
+        ByteBuf data = Unpooled.buffer().writeInt(105).writeInt(100).writeInt(20).writeLong(20).writeInt(8).writeLong(0);
+        new FirebirdBatchBlobCommandPacket(FirebirdCommandPacketType.BATCH_BLOB_STREAM, new FirebirdPacketPayload(data, StandardCharsets.UTF_8)).applyTo(statement);
+        statement.reset();
+        FirebirdBatchBlobs actual = statement.getBlobs();
+        assertThat(actual.getSize(), is(0L));
+        actual.checkComplete();
+        assertThrows(InvalidSegstrIdException.class, () -> actual.createResolver(id -> new byte[0]).apply(20));
     }
     
     @Test

@@ -21,6 +21,7 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import org.apache.shardingsphere.database.exception.core.exception.protocol.DatabaseProtocolException;
 import org.apache.shardingsphere.database.protocol.firebird.packet.FirebirdPacket;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchBlobStream;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.info.FirebirdInfoPacketType;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.info.type.common.FirebirdCommonInfoPacketType;
 import org.apache.shardingsphere.database.protocol.firebird.payload.FirebirdPacketPayload;
@@ -63,6 +64,10 @@ public final class FirebirdSQLInfoReturnPacket extends FirebirdPacket {
     }
     
     private void parseSQLInfo(final FirebirdPacketPayload payload, final FirebirdSQLInfoPacketType type) {
+        if (FirebirdSQLInfoPacketType.STMT_BLOB_ALIGN == type) {
+            writeCount(payload, type.getCode(), FirebirdBatchBlobStream.ALIGNMENT);
+            return;
+        }
         // TODO implement other request types handle
         ShardingSpherePreconditions.checkState(FirebirdSQLInfoPacketType.RECORDS == type, () -> new DatabaseProtocolException("Unknown database information request type %d", type.getCode()));
         processRecords(payload);

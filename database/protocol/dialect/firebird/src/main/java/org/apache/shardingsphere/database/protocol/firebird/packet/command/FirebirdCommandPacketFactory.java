@@ -23,6 +23,7 @@ import org.apache.shardingsphere.database.protocol.firebird.constant.protocol.Fi
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.admin.FirebirdUnsupportedCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.arrays.FirebirdGetSliceCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.arrays.FirebirdPutSliceCommandPacket;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchBlobCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchCancelCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchCreateCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchExecuteCommandPacket;
@@ -38,6 +39,7 @@ import org.apache.shardingsphere.database.protocol.firebird.packet.command.query
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.blob.FirebirdPutBlobSegmentCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.blob.FirebirdSeekBlobCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.info.FirebirdInfoPacket;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.info.type.batch.FirebirdBatchInfoPacketType;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.info.type.blob.FirebirdBlobInfoPacketType;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.info.type.database.FirebirdDatabaseInfoPacketType;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.info.type.sql.FirebirdSQLInfoPacketType;
@@ -52,6 +54,7 @@ import org.apache.shardingsphere.database.protocol.firebird.packet.command.query
 import org.apache.shardingsphere.database.protocol.firebird.packet.handshake.FirebirdAttachPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.handshake.FirebirdConnectPacket;
 import org.apache.shardingsphere.database.protocol.firebird.payload.FirebirdPacketPayload;
+import org.apache.shardingsphere.infra.annotation.HighFrequencyInvocation;
 
 /**
  * Command packet factory for Firebird.
@@ -71,6 +74,8 @@ public final class FirebirdCommandPacketFactory {
     public static FirebirdCommandPacket newInstance(final FirebirdCommandPacketType commandPacketType, final FirebirdPacketPayload payload, final FirebirdProtocolVersion protocolVersion,
                                                     final int connectionId) {
         switch (commandPacketType) {
+            case INFO_BATCH:
+                return FirebirdBatchInfoPacketType.createPacket(payload);
             case INFO_DATABASE:
                 return FirebirdDatabaseInfoPacketType.createPacket(payload);
             case INFO_BLOB:
@@ -116,20 +121,8 @@ public final class FirebirdCommandPacketFactory {
                 return new FirebirdRollbackTransactionPacket(payload);
             case FREE_STATEMENT:
                 return new FirebirdFreeStatementPacket(payload);
-            case BATCH_CREATE:
-                return new FirebirdBatchCreateCommandPacket(payload);
-            case BATCH_MSG:
-                return new FirebirdBatchMessageCommandPacket(payload);
-            case BATCH_EXEC:
-                return new FirebirdBatchExecuteCommandPacket(payload);
-            case BATCH_RLS:
-                return new FirebirdBatchReleaseCommandPacket(payload);
-            case BATCH_CANCEL:
-                return new FirebirdBatchCancelCommandPacket(payload);
-            case BATCH_SYNC:
-                return new FirebirdBatchSyncCommandPacket(payload);
             default:
-                return new FirebirdUnsupportedCommandPacket(commandPacketType);
+                return BatchCommands.newInstance(commandPacketType, payload);
         }
     }
     
@@ -150,6 +143,7 @@ public final class FirebirdCommandPacketFactory {
                 return FirebirdAttachPacket.getLength(payload);
             case INFO_DATABASE:
             case INFO_SQL:
+            case INFO_BATCH:
             case INFO_BLOB:
                 return FirebirdInfoPacket.getLength(payload);
             case TRANSACTION:
@@ -191,20 +185,59 @@ public final class FirebirdCommandPacketFactory {
                 return FirebirdRollbackTransactionPacket.getLength();
             case FREE_STATEMENT:
                 return FirebirdFreeStatementPacket.getLength();
-            case BATCH_CREATE:
-                return FirebirdBatchCreateCommandPacket.getLength(payload);
-            case BATCH_MSG:
-                return FirebirdBatchMessageCommandPacket.getLength(payload, connectionId);
-            case BATCH_EXEC:
-                return FirebirdBatchExecuteCommandPacket.getLength();
-            case BATCH_RLS:
-                return FirebirdBatchReleaseCommandPacket.getLength();
-            case BATCH_CANCEL:
-                return FirebirdBatchCancelCommandPacket.getLength();
-            case BATCH_SYNC:
-                return FirebirdBatchSyncCommandPacket.getLength();
             default:
-                return 0;
+                return BatchCommands.getExpectedLength(commandPacketType, payload, connectionId);
+        }
+    }
+    
+    @HighFrequencyInvocation
+    @NoArgsConstructor(access = AccessLevel.NONE)
+    private static final class BatchCommands {
+        
+        private static FirebirdCommandPacket newInstance(final FirebirdCommandPacketType type, final FirebirdPacketPayload payload) {
+            switch (type) {
+                case BATCH_CREATE:
+                    return new FirebirdBatchCreateCommandPacket(payload);
+                case BATCH_MSG:
+                    return new FirebirdBatchMessageCommandPacket(payload);
+                case BATCH_EXEC:
+                    return new FirebirdBatchExecuteCommandPacket(payload);
+                case BATCH_RLS:
+                    return new FirebirdBatchReleaseCommandPacket(payload);
+                case BATCH_CANCEL:
+                    return new FirebirdBatchCancelCommandPacket(payload);
+                case BATCH_SYNC:
+                    return new FirebirdBatchSyncCommandPacket(payload);
+                case BATCH_REGBLOB:
+                case BATCH_SET_BPB:
+                case BATCH_BLOB_STREAM:
+                    return new FirebirdBatchBlobCommandPacket(type, payload);
+                default:
+                    return new FirebirdUnsupportedCommandPacket(type);
+            }
+        }
+        
+        private static int getExpectedLength(final FirebirdCommandPacketType type, final FirebirdPacketPayload payload, final int connectionId) {
+            switch (type) {
+                case BATCH_CREATE:
+                    return FirebirdBatchCreateCommandPacket.getLength(payload);
+                case BATCH_MSG:
+                    return FirebirdBatchMessageCommandPacket.getLength(payload, connectionId);
+                case BATCH_EXEC:
+                    return FirebirdBatchExecuteCommandPacket.getLength();
+                case BATCH_RLS:
+                    return FirebirdBatchReleaseCommandPacket.getLength();
+                case BATCH_CANCEL:
+                    return FirebirdBatchCancelCommandPacket.getLength();
+                case BATCH_SYNC:
+                    return FirebirdBatchSyncCommandPacket.getLength();
+                case BATCH_REGBLOB:
+                    return 24;
+                case BATCH_SET_BPB:
+                    return 8 + payload.getBufferLength(8);
+                default:
+                    return 0;
+            }
         }
     }
 }

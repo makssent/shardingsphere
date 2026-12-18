@@ -22,6 +22,7 @@ import org.apache.shardingsphere.database.exception.firebird.exception.protocol.
 import org.apache.shardingsphere.database.exception.firebird.exception.protocol.InvalidTransactionHandleException;
 import org.apache.shardingsphere.database.protocol.firebird.err.FirebirdStatusVector;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.FirebirdBinaryColumnType;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchBlobs;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchColumnDescriptor;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchExecuteCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchStatement;
@@ -40,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.LongFunction;
 
 @RequiredArgsConstructor
 public final class FirebirdBatchExecuteCommandExecutor implements CommandExecutor {
@@ -54,6 +56,9 @@ public final class FirebirdBatchExecuteCommandExecutor implements CommandExecuto
         FirebirdBatchStatement batchStatement = batchStatementManager.getBatchStatement(connectionSession.getConnectionId(), packet.getStatementHandle());
         ShardingSpherePreconditions.checkNotNull(batchStatement, () -> new InvalidBatchHandleException(packet.getStatementHandle()));
         validateTransactionHandle();
+        if (null != batchStatement.getBlobs()) {
+            batchStatement.getBlobs().checkComplete();
+        }
         if (batchStatement.getParameterValues().isEmpty()) {
             batchStatementManager.resetBatchStatement(batchStatement);
             return Collections.singleton(new FirebirdBatchCompletionStateResponse().setHandle(packet.getStatementHandle()).setRecordsCount(0).setUpdateCounts(new int[0]));
@@ -72,33 +77,27 @@ public final class FirebirdBatchExecuteCommandExecutor implements CommandExecuto
     
     @HighFrequencyInvocation
     private List<List<Object>> getParameterValues(final FirebirdBatchStatement batchStatement) {
-        List<FirebirdBatchColumnDescriptor> columns = batchStatement.getColumnDescriptors();
-        if (!hasBlobColumn(columns)) {
+        if (!batchStatement.hasBlobColumn()) {
             return batchStatement.getParameterValues();
         }
         int connectionId = connectionSession.getConnectionId();
         int transactionId = FirebirdTransactionIdGenerator.getInstance().resolveTransactionId(connectionId, packet.getTransactionHandle());
+        List<FirebirdBatchColumnDescriptor> columns = batchStatement.getColumnDescriptors();
+        FirebirdBatchBlobs blobs = batchStatement.getBlobs();
+        LongFunction<byte[]> existing = id -> FirebirdBlobContentResolver.resolve(connectionId, transactionId, id);
+        LongFunction<byte[]> resolver = null == blobs ? existing : blobs.createResolver(existing);
         List<List<Object>> result = new ArrayList<>(batchStatement.getParameterValues().size());
         for (List<Object> each : batchStatement.getParameterValues()) {
-            result.add(bindBlobParameters(each, columns, connectionId, transactionId));
+            result.add(bindBlobParameters(each, columns, resolver));
         }
         return result;
     }
     
-    private boolean hasBlobColumn(final Collection<FirebirdBatchColumnDescriptor> columns) {
-        for (FirebirdBatchColumnDescriptor each : columns) {
-            if (FirebirdBinaryColumnType.BLOB == each.getType()) {
-                return true;
-            }
-        }
-        return false;
-    }
-    
-    private List<Object> bindBlobParameters(final List<Object> params, final List<FirebirdBatchColumnDescriptor> columns, final int connectionId, final int transactionId) {
+    private List<Object> bindBlobParameters(final List<Object> params, final List<FirebirdBatchColumnDescriptor> columns, final LongFunction<byte[]> resolver) {
         List<Object> result = new ArrayList<>(params.size());
         for (int i = 0; i < params.size(); i++) {
             Object value = params.get(i);
-            result.add(FirebirdBinaryColumnType.BLOB == columns.get(i).getType() && null != value ? FirebirdBlobContentResolver.resolve(connectionId, transactionId, (Long) value) : value);
+            result.add(FirebirdBinaryColumnType.BLOB == columns.get(i).getType() && null != value ? resolver.apply((Long) value) : value);
         }
         return result;
     }

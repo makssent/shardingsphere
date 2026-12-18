@@ -50,7 +50,22 @@ class FirebirdParseBatchBlrTest {
         assertDescriptor(actual.getFields().get(2), FirebirdBinaryColumnType.INT64, 8, -2, 16);
         assertDescriptor(actual.getFields().get(3), FirebirdBinaryColumnType.BOOLEAN, 1, 0, 26);
         assertThat(actual.getMessageLength(), is(30));
+        assertThat(actual.getAlignedMessageLength(), is(32));
         assertThat(actual.getNetLength(), is(28));
+    }
+    
+    @Test
+    void assertParseInt128WithBlob() {
+        ByteBuf blr = createBlr(BlrConstants.blr_version5,
+                new byte[]{
+                        (byte) BlrConstants.blr_int128, 0, (byte) BlrConstants.blr_short, 0,
+                        (byte) BlrConstants.blr_quad, 0, (byte) BlrConstants.blr_short, 0,
+                        (byte) BlrConstants.blr_short, 0, (byte) BlrConstants.blr_short, 0},
+                6);
+        FirebirdParseBatchBlr actual = FirebirdParseBatchBlr.parse(blr, blr.readableBytes());
+        assertDescriptor(actual.getFields().get(1), FirebirdBinaryColumnType.BLOB, 8, 0, 20);
+        assertThat(actual.getMessageLength(), is(34));
+        assertThat(actual.getAlignedMessageLength(), is(40));
     }
     
     @ParameterizedTest(name = "{0}")

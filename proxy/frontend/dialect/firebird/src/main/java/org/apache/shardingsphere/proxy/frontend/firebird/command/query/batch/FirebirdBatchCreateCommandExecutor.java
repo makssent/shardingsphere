@@ -29,9 +29,11 @@ import org.apache.shardingsphere.database.exception.firebird.exception.protocol.
 import org.apache.shardingsphere.database.exception.firebird.exception.protocol.InvalidStatementHandleException;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchCreateCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchRegistry;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchStatement;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdParseBatchBlr;
 import org.apache.shardingsphere.database.protocol.firebird.packet.generic.FirebirdGenericResponsePacket;
 import org.apache.shardingsphere.database.protocol.packet.DatabasePacket;
+import org.apache.shardingsphere.infra.annotation.HighFrequencyInvocation;
 import org.apache.shardingsphere.infra.exception.ShardingSpherePreconditions;
 import org.apache.shardingsphere.proxy.backend.session.ConnectionSession;
 import org.apache.shardingsphere.proxy.frontend.command.executor.CommandExecutor;
@@ -71,6 +73,7 @@ public final class FirebirdBatchCreateCommandExecutor implements CommandExecutor
     private final ConnectionSession connectionSession;
     
     @Override
+    @HighFrequencyInvocation
     public Collection<DatabasePacket> execute() {
         int statementId = packet.getStatementHandle();
         FirebirdServerPreparedStatement preparedStatement = connectionSession.getServerPreparedStatementRegistry().getPreparedStatement(statementId);
@@ -91,6 +94,11 @@ public final class FirebirdBatchCreateCommandExecutor implements CommandExecutor
         BatchParameters batchParameters = BatchParameters.parse(packet.getBatchParametersBuffer());
         FirebirdBatchStatementManager.getInstance().registerBatchStatement(
                 connectionId, statementId, messageFormat.getFields(), batchParameters.getBufferSize(), batchParameters.isRecordCounts(), batchParameters.isMultiError());
+        FirebirdBatchStatement statement = FirebirdBatchStatementManager.getInstance().getBatchStatement(connectionId, statementId);
+        statement.setAlignedMessageLength(messageFormat.getAlignedMessageLength());
+        if (batchParameters.isBlobStreaming()) {
+            statement.enableBlobStreaming();
+        }
         return Collections.singleton(new FirebirdGenericResponsePacket().setHandle(statementId));
     }
     
@@ -111,16 +119,19 @@ public final class FirebirdBatchCreateCommandExecutor implements CommandExecutor
         
         private final boolean multiError;
         
+        private final boolean blobStreaming;
+        
         static BatchParameters parse(final ByteBuf batchParametersBuffer) {
             int version = validateVersion(batchParametersBuffer);
             if (!batchParametersBuffer.isReadable()) {
-                return new BatchParameters(version, DEFAULT_BUFFER_SIZE, false, false);
+                return new BatchParameters(version, DEFAULT_BUFFER_SIZE, false, false, false);
             }
             ByteBuf reader = batchParametersBuffer.duplicate();
             reader.skipBytes(1);
             long bufferSize = DEFAULT_BUFFER_SIZE;
             boolean recordCounts = false;
             boolean multiError = false;
+            boolean blobStreaming = false;
             while (reader.isReadable()) {
                 ensureClumpletHeaderReadable(reader);
                 int tag = reader.readUnsignedByte();
@@ -134,12 +145,14 @@ public final class FirebirdBatchCreateCommandExecutor implements CommandExecutor
                     bufferSize = getBufferSize(readIntegerValue(reader, tag, valueLength));
                 } else if (TAG_BLOB_POLICY == tag) {
                     int blobPolicy = readIntegerValue(reader, tag, valueLength);
-                    ShardingSpherePreconditions.checkState(BatchItems.BLOB_NONE == blobPolicy, () -> new DatabaseProtocolException("BLOB policy is not supported in Firebird batch operations"));
+                    ShardingSpherePreconditions.checkState(blobPolicy >= BatchItems.BLOB_NONE && blobPolicy <= BatchItems.BLOB_STREAM,
+                            () -> new DatabaseProtocolException("Invalid batch BLOB policy"));
+                    blobStreaming = BatchItems.BLOB_NONE != blobPolicy;
                 } else {
                     reader.skipBytes(valueLength);
                 }
             }
-            return new BatchParameters(version, bufferSize, recordCounts, multiError);
+            return new BatchParameters(version, bufferSize, recordCounts, multiError, blobStreaming);
         }
         
         private static int validateVersion(final ByteBuf batchParamsBuffer) {

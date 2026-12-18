@@ -29,9 +29,11 @@ import org.apache.shardingsphere.database.protocol.firebird.constant.FirebirdCon
 import org.apache.shardingsphere.database.protocol.firebird.err.FirebirdErrorPacketFactory;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.FirebirdCommandPacketFactory;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.FirebirdCommandPacketType;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchBlobStream;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchColumnDescriptor;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchCreateCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchMessageCommandPacket;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchRegistry;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdParseBatchBlr;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.statement.FirebirdAllocateStatementPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.statement.FirebirdFreeStatementPacket;
@@ -57,6 +59,8 @@ public final class FirebirdPacketCodecEngine implements DatabasePacketCodecEngin
     
     private final Map<Integer, List<FirebirdBatchColumnDescriptor>> deferredBatchFormats = new HashMap<>(1, 1F);
     
+    private final Map<Integer, FirebirdBatchBlobStream> batchBlobStreams = new HashMap<>();
+    
     private FirebirdCommandPacketType pendingPacketType;
     
     @Override
@@ -75,6 +79,7 @@ public final class FirebirdPacketCodecEngine implements DatabasePacketCodecEngin
                     return;
                 }
                 if (FirebirdCommandPacketType.FREE_STATEMENT == pendingPacketType) {
+                    batchBlobStreams.remove(in.getInt(in.readerIndex() + MESSAGE_TYPE_LENGTH));
                     handleMultiPacket(context, in, out, FirebirdFreeStatementPacket.getLength());
                     return;
                 }
@@ -139,14 +144,9 @@ public final class FirebirdPacketCodecEngine implements DatabasePacketCodecEngin
             if (packetLength < 0) {
                 pendingPacketType = commandType;
                 pendingMessages.add(buffer.readRetainedSlice(buffer.readableBytes()));
-                if (FirebirdCommandPacketType.BATCH_MSG != commandType) {
-                    deferredBatchFormats.clear();
-                }
                 return;
             }
-            if (FirebirdCommandPacketType.BATCH_CREATE == commandType && buffer.readableBytes() > packetLength) {
-                rememberBatchFormat(buffer, packetLength, charset);
-            }
+            updateBatchState(context, commandType, buffer, packetLength, charset);
             pendingPacketType = null;
             out.add(buffer.readRetainedSlice(packetLength));
         }
@@ -157,6 +157,10 @@ public final class FirebirdPacketCodecEngine implements DatabasePacketCodecEngin
         int readableBytes = buffer.readableBytes();
         ByteBuf slice = buffer.retainedSlice();
         try {
+            if (FirebirdCommandPacketType.BATCH_BLOB_STREAM == commandType) {
+                int handle = slice.getInt(MESSAGE_TYPE_LENGTH);
+                return getBatchBlobStream(context, handle).getLength(slice);
+            }
             FirebirdPacketPayload payload = new FirebirdPacketPayload(slice, charset);
             List<FirebirdBatchColumnDescriptor> columnDescriptors = getDeferredBatchFormat(buffer, commandType);
             int expectedLength = null == columnDescriptors
@@ -177,10 +181,45 @@ public final class FirebirdPacketCodecEngine implements DatabasePacketCodecEngin
         }
     }
     
+    private FirebirdBatchBlobStream getBatchBlobStream(final ChannelHandlerContext context, final int handle) {
+        if (!deferredBatchFormats.containsKey(handle) && null == FirebirdBatchRegistry.getInstance().getBatchStatement(context.channel().attr(FirebirdConstant.CURRENT_CONNECTION).get(), handle)) {
+            return new FirebirdBatchBlobStream();
+        }
+        return batchBlobStreams.computeIfAbsent(handle, key -> new FirebirdBatchBlobStream());
+    }
+    
     private List<FirebirdBatchColumnDescriptor> getDeferredBatchFormat(final ByteBuf buffer, final FirebirdCommandPacketType commandType) {
         return FirebirdCommandPacketType.BATCH_MSG == commandType && buffer.readableBytes() >= 8
                 ? deferredBatchFormats.get(buffer.getInt(buffer.readerIndex() + MESSAGE_TYPE_LENGTH))
                 : null;
+    }
+    
+    private void updateBatchState(final ChannelHandlerContext context, final FirebirdCommandPacketType type, final ByteBuf buffer, final int length, final Charset charset) {
+        switch (type) {
+            case BATCH_CREATE:
+                if (buffer.readableBytes() > length) {
+                    rememberBatchFormat(buffer, length, charset);
+                }
+                batchBlobStreams.remove(buffer.getInt(buffer.readerIndex() + MESSAGE_TYPE_LENGTH));
+                break;
+            case BATCH_SET_BPB:
+                FirebirdPacketPayload payload = new FirebirdPacketPayload(buffer.slice(buffer.readerIndex(), length), charset);
+                payload.skipReserved(MESSAGE_TYPE_LENGTH);
+                getBatchBlobStream(context, payload.readInt4()).setDefaultBpb(payload.readBuffer());
+                break;
+            case BATCH_CANCEL:
+                FirebirdBatchBlobStream stream = batchBlobStreams.get(buffer.getInt(buffer.readerIndex() + MESSAGE_TYPE_LENGTH));
+                if (null != stream) {
+                    stream.reset();
+                }
+                break;
+            case BATCH_RLS:
+            case FREE_STATEMENT:
+                batchBlobStreams.remove(buffer.getInt(buffer.readerIndex() + MESSAGE_TYPE_LENGTH));
+                break;
+            default:
+                break;
+        }
     }
     
     private void rememberBatchFormat(final ByteBuf buffer, final int packetLength, final Charset charset) {
@@ -193,6 +232,8 @@ public final class FirebirdPacketCodecEngine implements DatabasePacketCodecEngin
         pendingMessages.forEach(ByteBuf::release);
         pendingMessages.clear();
         pendingPacketType = null;
+        deferredBatchFormats.clear();
+        batchBlobStreams.clear();
     }
     
     @Override

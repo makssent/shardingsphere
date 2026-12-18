@@ -521,6 +521,76 @@ class FirebirdPacketCodecEngineTest {
         assertTrue(getPendingMessages().isEmpty());
     }
     
+    @Test
+    void assertDecodeBlobStreamSplitAcrossReadsBeforeMessage() {
+        ByteBuf stream = Unpooled.buffer().writeInt(105).writeInt(BATCH_STATEMENT_HANDLE).writeInt(20).writeLong(123L).writeInt(3).writeInt(0).writeByte(1);
+        List<Object> actual = new LinkedList<>();
+        codecEngine.decode(context, Unpooled.wrappedUnmodifiableBuffer(buildBlobBatchCreate(), stream), actual);
+        assertThat(actual.size(), is(1));
+        codecEngine.decode(context, Unpooled.wrappedUnmodifiableBuffer(Unpooled.buffer().writeShort(2), buildBlobBatchMessage()), actual);
+        assertThat(actual.size(), is(3));
+        assertThat(((ByteBuf) actual.get(1)).readableBytes(), is(31));
+        assertThat(((ByteBuf) actual.get(2)).getInt(0), is(100));
+    }
+    
+    @Test
+    void assertDecodeBlobStreamAfterUnregisteredHandle() {
+        ByteBuf stale = Unpooled.buffer().writeInt(106).writeInt(42).writeInt(1).writeByte(1).writeZero(3);
+        stale.writeInt(105).writeInt(42).writeInt(20).writeLong(1).writeInt(8).writeInt(0).writeInt(6);
+        List<Object> actual = new LinkedList<>();
+        codecEngine.decode(context, stale, actual);
+        assertThat(actual.size(), is(2));
+        setUpBlobBatch();
+        ByteBuf next = Unpooled.buffer().writeInt(105).writeInt(42).writeInt(20).writeLong(2).writeInt(3).writeInt(0).writeMedium(123).writeInt(110);
+        codecEngine.decode(context, next, actual);
+        assertThat(actual.size(), is(4));
+        assertThat(((ByteBuf) actual.get(2)).readableBytes(), is(31));
+        assertThat(((ByteBuf) actual.get(3)).getInt(0), is(110));
+    }
+    
+    private void setUpBlobBatch() {
+        FirebirdBatchRegistry.getInstance().registerConnection(BATCH_CONNECTION_ID);
+        FirebirdBatchColumnDescriptor column = new FirebirdBatchColumnDescriptor(FirebirdBinaryColumnType.BLOB, Long.BYTES, 0, 0);
+        FirebirdBatchStatement statement = new FirebirdBatchStatement(BATCH_STATEMENT_HANDLE, Collections.singletonList(column), 256L);
+        statement.enableBlobStreaming();
+        FirebirdBatchRegistry.getInstance().registerBatchStatement(BATCH_CONNECTION_ID, BATCH_STATEMENT_HANDLE, statement);
+    }
+    
+    @Test
+    void assertDecodeBlobContinuationAfterRejectedExecution() {
+        setUpBlobBatch();
+        ByteBuf data = Unpooled.buffer().writeInt(105).writeInt(42).writeInt(20).writeLong(1).writeInt(7).writeInt(0).writeInt(1);
+        data.writeInt(101).writeInt(42).writeInt(-1);
+        data.writeInt(105).writeInt(42).writeInt(4).writeMedium(2).writeInt(110);
+        List<Object> actual = new LinkedList<>();
+        codecEngine.decode(context, data, actual);
+        assertThat(actual.size(), is(4));
+        assertThat(((ByteBuf) actual.get(2)).readableBytes(), is(15));
+        assertThat(((ByteBuf) actual.get(3)).getInt(0), is(110));
+    }
+    
+    @Test
+    void assertDecodeSegmentedBlobAcrossPacketsWithCancelAndRelease() {
+        setUpBlobBatch();
+        ByteBuf data = Unpooled.buffer().writeInt(106).writeInt(42).writeInt(1).writeByte(1).writeZero(3);
+        data.writeInt(105).writeInt(42).writeInt(20).writeLong(1).writeInt(7).writeInt(0).writeInt(5).writeShort(1);
+        data.writeInt(105).writeInt(42).writeInt(4).writeMedium(2);
+        data.writeInt(109).writeInt(43);
+        data.writeInt(109).writeInt(42);
+        data.writeInt(105).writeInt(42).writeInt(20).writeLong(2).writeInt(3).writeInt(0).writeInt(1).writeByte(3);
+        data.writeInt(102).writeInt(42);
+        data.writeInt(105).writeInt(42).writeInt(20).writeLong(3).writeInt(3).writeInt(0).writeMedium(4);
+        data.writeInt(110);
+        List<Object> actual = new LinkedList<>();
+        codecEngine.decode(context, data, actual);
+        assertThat(actual.size(), is(9));
+        assertThat(((ByteBuf) actual.get(1)).readableBytes(), is(34));
+        assertThat(((ByteBuf) actual.get(2)).readableBytes(), is(15));
+        assertThat(((ByteBuf) actual.get(5)).readableBytes(), is(33));
+        assertThat(((ByteBuf) actual.get(7)).readableBytes(), is(31));
+        assertThat(((ByteBuf) actual.get(8)).getInt(0), is(110));
+    }
+    
     private ByteBuf buildBlobBatchCreate() {
         ByteBuf blr = Unpooled.buffer()
                 .writeByte(BlrConstants.blr_version5).writeByte(BlrConstants.blr_begin).writeByte(BlrConstants.blr_message).writeByte(0)

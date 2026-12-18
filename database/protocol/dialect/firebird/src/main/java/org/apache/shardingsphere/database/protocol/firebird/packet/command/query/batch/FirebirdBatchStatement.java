@@ -19,6 +19,10 @@ package org.apache.shardingsphere.database.protocol.firebird.packet.command.quer
 
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.Setter;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.FirebirdBinaryColumnType;
+import org.apache.shardingsphere.infra.annotation.HighFrequencyInvocation;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -45,12 +49,48 @@ public final class FirebirdBatchStatement {
     
     private long accumulatedSize;
     
+    @Setter
+    private int alignedMessageLength;
+    
+    private @Nullable FirebirdBatchBlobs blobs;
+    
     public FirebirdBatchStatement(final int statementHandle) {
         this(statementHandle, Collections.emptyList(), 0L, false, false);
     }
     
     public FirebirdBatchStatement(final int statementHandle, final List<FirebirdBatchColumnDescriptor> columnDescriptors, final long bufferSize) {
         this(statementHandle, columnDescriptors, bufferSize, false, false);
+    }
+    
+    /**
+     * Enable temporary BLOB identifiers for this batch.
+     */
+    @HighFrequencyInvocation
+    public void enableBlobStreaming() {
+        blobs = new FirebirdBatchBlobs(hasBlobColumn(), true);
+    }
+    
+    @HighFrequencyInvocation
+    FirebirdBatchBlobs getOrCreateBlobs() {
+        if (null == blobs) {
+            blobs = new FirebirdBatchBlobs(hasBlobColumn(), false);
+        }
+        return blobs;
+    }
+    
+    /**
+     * Check whether this batch accepts BLOB values.
+     *
+     * @return whether the input format contains a BLOB column
+     */
+    @HighFrequencyInvocation
+    public boolean hasBlobColumn() {
+        for (FirebirdBatchColumnDescriptor each : columnDescriptors) {
+            if (FirebirdBinaryColumnType.BLOB == each.getType()) {
+                return true;
+            }
+        }
+        return false;
     }
     
     /**
@@ -75,5 +115,8 @@ public final class FirebirdBatchStatement {
     public void reset() {
         parameterValues.clear();
         accumulatedSize = 0;
+        if (null != blobs) {
+            blobs.reset();
+        }
     }
 }

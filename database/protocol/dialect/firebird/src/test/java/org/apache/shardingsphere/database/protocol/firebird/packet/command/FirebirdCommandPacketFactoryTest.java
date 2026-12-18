@@ -17,10 +17,12 @@
 
 package org.apache.shardingsphere.database.protocol.firebird.packet.command;
 
+import io.netty.buffer.Unpooled;
 import org.apache.shardingsphere.database.protocol.firebird.constant.protocol.FirebirdProtocolVersion;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.admin.FirebirdUnsupportedCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.arrays.FirebirdGetSliceCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.arrays.FirebirdPutSliceCommandPacket;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchBlobCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchCancelCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchCreateCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchExecuteCommandPacket;
@@ -45,6 +47,7 @@ import org.apache.shardingsphere.database.protocol.firebird.packet.command.query
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.transaction.FirebirdRollbackTransactionPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.transaction.FirebirdStartTransactionPacket;
 import org.apache.shardingsphere.database.protocol.firebird.payload.FirebirdPacketPayload;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -54,6 +57,7 @@ import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.nio.charset.StandardCharsets;
 import java.util.stream.Stream;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -94,6 +98,12 @@ class FirebirdCommandPacketFactoryTest {
         }
     }
     
+    @Test
+    void assertGetExpectedLengthWithDefaultBpb() {
+        FirebirdPacketPayload input = new FirebirdPacketPayload(Unpooled.buffer().writeInt(106).writeInt(7).writeInt(1).writeByte(1).writeZero(3).writeInt(110), StandardCharsets.UTF_8);
+        assertThat(FirebirdCommandPacketFactory.getExpectedLength(FirebirdCommandPacketType.BATCH_SET_BPB, input, FirebirdProtocolVersion.PROTOCOL_VERSION17, 1), is(16));
+    }
+    
     private static Stream<Arguments> newInstanceArguments() {
         return Stream.of(
                 Arguments.of("info_database", FirebirdCommandPacketType.INFO_DATABASE, FirebirdInfoPacket.class),
@@ -120,6 +130,10 @@ class FirebirdCommandPacketFactoryTest {
                 Arguments.of("commit", FirebirdCommandPacketType.COMMIT, FirebirdCommitTransactionPacket.class),
                 Arguments.of("rollback", FirebirdCommandPacketType.ROLLBACK, FirebirdRollbackTransactionPacket.class),
                 Arguments.of("free_statement", FirebirdCommandPacketType.FREE_STATEMENT, FirebirdFreeStatementPacket.class),
+                Arguments.of("batch_regblob", FirebirdCommandPacketType.BATCH_REGBLOB, FirebirdBatchBlobCommandPacket.class),
+                Arguments.of("batch_set_bpb", FirebirdCommandPacketType.BATCH_SET_BPB, FirebirdBatchBlobCommandPacket.class),
+                Arguments.of("batch_blob_stream", FirebirdCommandPacketType.BATCH_BLOB_STREAM, FirebirdBatchBlobCommandPacket.class),
+                Arguments.of("info_batch", FirebirdCommandPacketType.INFO_BATCH, FirebirdInfoPacket.class),
                 Arguments.of("batch_create", FirebirdCommandPacketType.BATCH_CREATE, FirebirdBatchCreateCommandPacket.class),
                 Arguments.of("batch_msg", FirebirdCommandPacketType.BATCH_MSG, FirebirdBatchMessageCommandPacket.class),
                 Arguments.of("batch_exec", FirebirdCommandPacketType.BATCH_EXEC, FirebirdBatchExecuteCommandPacket.class),
@@ -158,6 +172,9 @@ class FirebirdCommandPacketFactoryTest {
                 Arguments.of("rollback", FirebirdCommandPacketType.ROLLBACK, 8),
                 Arguments.of("free_statement", FirebirdCommandPacketType.FREE_STATEMENT, 12),
                 Arguments.of("batch_create", FirebirdCommandPacketType.BATCH_CREATE, 12),
+                Arguments.of("info_batch", FirebirdCommandPacketType.INFO_BATCH, 16),
+                Arguments.of("batch_regblob", FirebirdCommandPacketType.BATCH_REGBLOB, 24),
+                Arguments.of("batch_blob_stream", FirebirdCommandPacketType.BATCH_BLOB_STREAM, 0),
                 Arguments.of("batch_exec", FirebirdCommandPacketType.BATCH_EXEC, 12),
                 Arguments.of("batch_release", FirebirdCommandPacketType.BATCH_RLS, 8),
                 Arguments.of("batch_cancel", FirebirdCommandPacketType.BATCH_CANCEL, 8),

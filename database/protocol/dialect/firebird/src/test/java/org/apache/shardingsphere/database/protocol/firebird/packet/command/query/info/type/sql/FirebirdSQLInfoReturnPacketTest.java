@@ -20,6 +20,7 @@ package org.apache.shardingsphere.database.protocol.firebird.packet.command.quer
 import org.apache.shardingsphere.database.exception.core.exception.protocol.DatabaseProtocolException;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.info.type.common.FirebirdCommonInfoPacketType;
 import org.apache.shardingsphere.database.protocol.firebird.payload.FirebirdPacketPayload;
+import org.apache.shardingsphere.database.protocol.packet.DatabasePacket;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
@@ -67,6 +68,16 @@ class FirebirdSQLInfoReturnPacketTest {
         inOrder.verify(payload).writeInt2LE(4);
         inOrder.verify(payload).writeInt4LE(9);
         inOrder.verify(payload).writeInt1(FirebirdCommonInfoPacketType.END.getCode());
+    }
+    
+    @Test
+    void assertWriteStatementBlobAlignment() {
+        DatabasePacket packet = new FirebirdSQLInfoReturnPacket(Collections.singletonList(FirebirdSQLInfoPacketType.STMT_BLOB_ALIGN), new FirebirdSQLRecordsInfo(0L, 0L, 0L));
+        packet.write(payload);
+        InOrder actual = inOrder(payload);
+        actual.verify(payload).writeInt1(30);
+        actual.verify(payload).writeInt2LE(4);
+        actual.verify(payload).writeInt4LE(4);
     }
     
     @Test

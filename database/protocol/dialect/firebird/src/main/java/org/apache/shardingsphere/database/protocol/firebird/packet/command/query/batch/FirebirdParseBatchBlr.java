@@ -19,9 +19,10 @@ package org.apache.shardingsphere.database.protocol.firebird.packet.command.quer
 
 import io.netty.buffer.ByteBuf;
 import lombok.AccessLevel;
-import lombok.AllArgsConstructor;
 import lombok.Getter;
+import lombok.RequiredArgsConstructor;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.FirebirdBinaryColumnType;
+import org.apache.shardingsphere.infra.annotation.HighFrequencyInvocation;
 import org.apache.shardingsphere.infra.exception.ShardingSpherePreconditions;
 import org.firebirdsql.gds.BlrConstants;
 
@@ -31,7 +32,7 @@ import java.util.List;
 /**
  * Firebird batch message format parser, port of {@code PARSE_msg_format} / {@code parse_format} from Firebird {@code parser.cpp}.
  */
-@AllArgsConstructor(access = AccessLevel.PRIVATE)
+@RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 @Getter
 public final class FirebirdParseBatchBlr {
     
@@ -42,6 +43,8 @@ public final class FirebirdParseBatchBlr {
     private final int messageLength;
     
     private final int netLength;
+    
+    private final int alignedMessageLength;
     
     /**
      * Parse a batch BLR message format.
@@ -91,6 +94,7 @@ public final class FirebirdParseBatchBlr {
         return blrLength - (buffer.readerIndex() - startReaderIndex);
     }
     
+    @HighFrequencyInvocation
     private static FirebirdParseBatchBlr parseFormat(final ByteBuf buffer) {
         int count = buffer.readUnsignedByte();
         count += buffer.readUnsignedByte() << 8;
@@ -98,16 +102,19 @@ public final class FirebirdParseBatchBlr {
         List<FirebirdBatchColumnDescriptor> fields = new ArrayList<>(columnCount);
         int offset = 0;
         int netLength = 0;
+        int alignment = Short.BYTES;
         for (int i = 0; i < columnCount; i++) {
             int blrType = buffer.readUnsignedByte();
-            offset = alignTo(offset, alignmentOf(blrType));
+            int fieldAlignment = alignmentOf(blrType);
+            alignment = Math.max(alignment, fieldAlignment);
+            offset = alignTo(offset, fieldAlignment);
             FirebirdBatchColumnDescriptor descriptor = readDescriptor(buffer, blrType, offset);
             offset += descriptor.getLength();
             netLength += isVarying(descriptor.getType()) ? HEADER_LENGTH + alignTo(descriptor.getLength() - Short.BYTES, 4) : alignTo(descriptor.getLength(), 4);
             offset = appendNullIndicator(buffer, offset);
             fields.add(descriptor);
         }
-        return new FirebirdParseBatchBlr(fields, offset, netLength);
+        return new FirebirdParseBatchBlr(fields, offset, netLength, alignTo(offset, alignment));
     }
     
     private static int alignmentOf(final int blrType) {
@@ -117,10 +124,11 @@ public final class FirebirdParseBatchBlr {
         if (BlrConstants.blr_varying == blrType || BlrConstants.blr_varying2 == blrType || BlrConstants.blr_short == blrType) {
             return Short.BYTES;
         }
-        if (BlrConstants.blr_int64 == blrType || BlrConstants.blr_double == blrType || BlrConstants.blr_d_float == blrType) {
-            return Long.BYTES;
-        }
-        return Integer.BYTES;
+        return isEightByteAligned(blrType) ? Long.BYTES : Integer.BYTES;
+    }
+    
+    private static boolean isEightByteAligned(final int blrType) {
+        return BlrConstants.blr_int64 == blrType || BlrConstants.blr_int128 == blrType || BlrConstants.blr_double == blrType || BlrConstants.blr_d_float == blrType;
     }
     
     private static FirebirdBatchColumnDescriptor readDescriptor(final ByteBuf buffer, final int blrType, final int offset) {
@@ -169,7 +177,7 @@ public final class FirebirdParseBatchBlr {
         if (BlrConstants.blr_bool == blrType) {
             return Byte.BYTES;
         }
-        throw new IllegalArgumentException("Unsupported BLR type: " + blrType);
+        throw new IllegalArgumentException(String.format("Unsupported BLR type: %s", blrType));
     }
     
     private static boolean isVarying(final FirebirdBinaryColumnType type) {
@@ -179,7 +187,7 @@ public final class FirebirdParseBatchBlr {
     private static int appendNullIndicator(final ByteBuf buffer, final int offset) {
         int nullType = buffer.readUnsignedByte();
         buffer.skipBytes(1);
-        ShardingSpherePreconditions.checkState(BlrConstants.blr_short == nullType, () -> new IllegalArgumentException("Expected blr_short NULL indicator, got: " + nullType));
+        ShardingSpherePreconditions.checkState(BlrConstants.blr_short == nullType, () -> new IllegalArgumentException(String.format("Expected blr_short NULL indicator, got: %s", nullType)));
         return alignTo(offset, Short.BYTES) + Short.BYTES;
     }
     

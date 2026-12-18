@@ -22,7 +22,9 @@ import io.netty.buffer.Unpooled;
 import org.apache.shardingsphere.database.exception.firebird.exception.protocol.InvalidBatchHandleException;
 import org.apache.shardingsphere.database.exception.firebird.exception.protocol.InvalidSegstrIdException;
 import org.apache.shardingsphere.database.exception.firebird.exception.protocol.InvalidTransactionHandleException;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.FirebirdCommandPacketType;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.FirebirdBinaryColumnType;
+import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchBlobCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchColumnDescriptor;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchCreateCommandPacket;
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchExecuteCommandPacket;
@@ -30,6 +32,7 @@ import org.apache.shardingsphere.database.protocol.firebird.packet.command.query
 import org.apache.shardingsphere.database.protocol.firebird.packet.command.query.batch.FirebirdBatchStatement;
 import org.apache.shardingsphere.database.protocol.firebird.packet.generic.FirebirdBatchCompletionStateResponse;
 import org.apache.shardingsphere.database.protocol.firebird.packet.generic.FirebirdBatchCompletionStateResponse.DetailedError;
+import org.apache.shardingsphere.database.protocol.firebird.payload.FirebirdPacketPayload;
 import org.apache.shardingsphere.database.protocol.packet.DatabasePacket;
 import org.apache.shardingsphere.proxy.backend.session.ConnectionSession;
 import org.apache.shardingsphere.proxy.frontend.firebird.command.query.FirebirdServerPreparedStatement;
@@ -50,6 +53,7 @@ import org.mockito.MockedStatic;
 import org.mockito.internal.configuration.plugins.Plugins;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -316,6 +320,7 @@ class FirebirdBatchExecuteCommandExecutorTest {
             when(packet.getTransactionHandle()).thenReturn(transactionId);
             when(FirebirdBatchRegistry.getInstance().getBatchStatement(CONNECTION_ID, STATEMENT_ID)).thenReturn(batchStatement);
             when(batchStatement.getStatementHandle()).thenReturn(STATEMENT_ID);
+            when(batchStatement.hasBlobColumn()).thenReturn(true);
             when(batchStatement.getColumnDescriptors()).thenReturn(Arrays.asList(new FirebirdBatchColumnDescriptor(FirebirdBinaryColumnType.INT64, Long.BYTES, 0, 0),
                     new FirebirdBatchColumnDescriptor(FirebirdBinaryColumnType.BLOB, Long.BYTES, 0, 12)));
             when(connectionSession.getServerPreparedStatementRegistry().getPreparedStatement(STATEMENT_ID)).thenReturn(preparedStatement);
@@ -341,6 +346,18 @@ class FirebirdBatchExecuteCommandExecutorTest {
             assertNull(actual.get(1).get(1));
             assertThat(actual.get(2).get(1), is(new byte[0]));
             verify(batchStatement).reset();
+        }
+        
+        @Test
+        void assertExecuteWithRegisteredBlobInWrongTransaction() {
+            FirebirdBatchStatement statement = new FirebirdBatchStatement(STATEMENT_ID, batchStatement.getColumnDescriptors(), 64L);
+            ByteBuf data = Unpooled.buffer().writeInt(104).writeInt(STATEMENT_ID).writeLong(51L).writeLong(11L);
+            new FirebirdBatchBlobCommandPacket(FirebirdCommandPacketType.BATCH_REGBLOB, new FirebirdPacketPayload(data, StandardCharsets.UTF_8)).applyTo(statement);
+            when(batchStatement.getBlobs()).thenReturn(statement.getBlobs());
+            when(batchStatement.getParameterValues()).thenReturn(Collections.singletonList(Arrays.asList(1L, 11L)));
+            when(FirebirdBlobContentResolver.resolve(CONNECTION_ID, transactionId, 51L)).thenThrow(new InvalidSegstrIdException(51L));
+            assertThrows(InvalidSegstrIdException.class, () -> new FirebirdBatchExecuteCommandExecutor(packet, connectionSession).execute());
+            verify(batchStatement, never()).reset();
         }
         
         @Test
