@@ -79,6 +79,7 @@ import org.apache.shardingsphere.proxy.frontend.firebird.command.query.transacti
 /**
  * Command executor factory for Firebird.
  */
+@HighFrequencyInvocation
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public final class FirebirdCommandExecutorFactory {
     
@@ -138,36 +139,24 @@ public final class FirebirdCommandExecutorFactory {
                 return new FirebirdRollbackTransactionCommandExecutor((FirebirdRollbackTransactionPacket) commandPacket, connectionSession);
             case FREE_STATEMENT:
                 return new FirebirdFreeStatementCommandExecutor((FirebirdFreeStatementPacket) commandPacket, connectionSession);
+            case BATCH_CREATE:
+                return new FirebirdBatchCreateCommandExecutor((FirebirdBatchCreateCommandPacket) commandPacket, connectionSession);
+            case BATCH_MSG:
+                return new FirebirdBatchMessageCommandExecutor((FirebirdBatchMessageCommandPacket) commandPacket, connectionSession);
+            case BATCH_EXEC:
+                return new FirebirdBatchExecuteCommandExecutor((FirebirdBatchExecuteCommandPacket) commandPacket, connectionSession);
+            case BATCH_RLS:
+                return new FirebirdBatchReleaseCommandExecutor((FirebirdBatchReleaseCommandPacket) commandPacket, connectionSession);
+            case BATCH_SYNC:
+                return new FirebirdBatchSyncCommandExecutor();
+            case BATCH_CANCEL:
+                return new FirebirdBatchCancelCommandExecutor((FirebirdBatchCancelCommandPacket) commandPacket, connectionSession);
+            case BATCH_REGBLOB:
+            case BATCH_SET_BPB:
+            case BATCH_BLOB_STREAM:
+                return new FirebirdBatchBlobCommandExecutor((FirebirdBatchBlobCommandPacket) commandPacket, connectionSession);
             default:
-                return BatchCommands.newInstance(commandPacketType, commandPacket, connectionSession);
-        }
-    }
-    
-    @HighFrequencyInvocation
-    @NoArgsConstructor(access = AccessLevel.NONE)
-    private static final class BatchCommands {
-        
-        private static CommandExecutor newInstance(final FirebirdCommandPacketType type, final CommandPacket commandPacket, final ConnectionSession connectionSession) {
-            switch (type) {
-                case BATCH_CREATE:
-                    return new FirebirdBatchCreateCommandExecutor((FirebirdBatchCreateCommandPacket) commandPacket, connectionSession);
-                case BATCH_MSG:
-                    return new FirebirdBatchMessageCommandExecutor((FirebirdBatchMessageCommandPacket) commandPacket, connectionSession);
-                case BATCH_EXEC:
-                    return new FirebirdBatchExecuteCommandExecutor((FirebirdBatchExecuteCommandPacket) commandPacket, connectionSession);
-                case BATCH_RLS:
-                    return new FirebirdBatchReleaseCommandExecutor((FirebirdBatchReleaseCommandPacket) commandPacket, connectionSession);
-                case BATCH_SYNC:
-                    return new FirebirdBatchSyncCommandExecutor();
-                case BATCH_CANCEL:
-                    return new FirebirdBatchCancelCommandExecutor((FirebirdBatchCancelCommandPacket) commandPacket, connectionSession);
-                case BATCH_REGBLOB:
-                case BATCH_SET_BPB:
-                case BATCH_BLOB_STREAM:
-                    return new FirebirdBatchBlobCommandExecutor((FirebirdBatchBlobCommandPacket) commandPacket, connectionSession);
-                default:
-                    return new FirebirdUnsupportedCommandExecutor();
-            }
+                return new FirebirdUnsupportedCommandExecutor();
         }
     }
 }
